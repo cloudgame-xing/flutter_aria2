@@ -98,6 +98,12 @@ KeyValHelper OptionsFromMap(const EMap& args, const std::string& key) {
   return kv;
 }
 
+// Payload for posting download event to the main thread (via PostMessage).
+struct DownloadEventTask {
+  int32_t event = 0;
+  std::string gid_hex;
+};
+
 // Convert aria2_file_data_t → EncodableValue (map).
 EV FileDataToEncodable(const aria2_file_data_t& f) {
   EMap m;
@@ -141,6 +147,16 @@ void FlutterAria2Plugin::RegisterWithRegistrar(
         plugin_pointer->HandleMethodCall(call, std::move(result));
       });
 
+  plugin->registrar_ = registrar;
+  plugin->post_download_event_msg_ =
+      RegisterWindowMessageW(L"me.junjie.xing.flutter_aria2.POST_DOWNLOAD_EVENT");
+  plugin->window_proc_id_ = registrar->RegisterTopLevelWindowProcDelegate(
+      [plugin_pointer = plugin.get()](HWND hwnd, UINT message, WPARAM wparam,
+                                      LPARAM lparam) {
+        return plugin_pointer->TopLevelWindowProcDelegate(hwnd, message,
+                                                          wparam, lparam);
+      });
+
   instance_ = plugin.get();
   registrar->AddPlugin(std::move(plugin));
 }
@@ -171,15 +187,57 @@ int FlutterAria2Plugin::DownloadEventCallback(
     aria2_download_event_t event,
     aria2_gid_t gid,
     void* /*user_data*/) {
-  if (instance_ && instance_->channel_) {
+  if (!instance_ || !instance_->channel_) {
+    return 0;
+  }
+  std::string gid_hex = flutter_aria2::common::GidToHex(gid);
+  if (!instance_->registrar_ || instance_->post_download_event_msg_ == 0) {
     EMap data;
     data[EV("event")] = EV(static_cast<int32_t>(event));
-    data[EV("gid")] = EV(flutter_aria2::common::GidToHex(gid));
+    data[EV("gid")] = EV(gid_hex);
     instance_->channel_->InvokeMethod(
         "onDownloadEvent",
         std::make_unique<EV>(data));
+    return 0;
   }
+  flutter::PluginRegistrarWindows* reg = instance_->registrar_;
+  auto* view = reg->GetView();
+  if (!view) {
+    return 0;
+  }
+  HWND hwnd = view->GetNativeWindow();
+  if (!hwnd) {
+    return 0;
+  }
+  HWND root_hwnd = GetAncestor(hwnd, GA_ROOT);
+  if (!root_hwnd) {
+    return 0;
+  }
+  auto* task = new DownloadEventTask{static_cast<int32_t>(event), std::move(gid_hex)};
+  PostMessageW(root_hwnd, instance_->post_download_event_msg_, 0,
+              reinterpret_cast<LPARAM>(task));
   return 0;  // 0 = continue
+}
+
+std::optional<LRESULT> FlutterAria2Plugin::TopLevelWindowProcDelegate(
+    HWND /*hwnd*/, UINT message, WPARAM /*wparam*/, LPARAM lparam) {
+  if (message != post_download_event_msg_) {
+    return std::nullopt;
+  }
+  auto* task = reinterpret_cast<DownloadEventTask*>(lparam);
+  if (!task) {
+    return {0};
+  }
+  if (instance_ && channel_) {
+    EMap data;
+    data[EV("event")] = EV(task->event);
+    data[EV("gid")] = EV(task->gid_hex);
+    channel_->InvokeMethod(
+        "onDownloadEvent",
+        std::make_unique<EV>(data));
+  }
+  delete task;
+  return {0};
 }
 
 // ──────────────────────── Method dispatch ────────────────────────
