@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <thread>
 
 #include <aria2_c_api.h>
@@ -46,6 +47,16 @@ class FlutterAria2Plugin : public flutter::Plugin {
 
   // Method channel for sending events back to Dart.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+
+  // Registrar (for posting download events to the main thread).
+  flutter::PluginRegistrarWindows* registrar_ = nullptr;
+  int window_proc_id_ = 0;
+  UINT post_download_event_msg_ = 0;
+
+  // Handles custom window message to run download event on the main thread.
+  std::optional<LRESULT> TopLevelWindowProcDelegate(HWND hwnd, UINT message,
+                                                    WPARAM wparam,
+                                                    LPARAM lparam);
 
   // Singleton instance pointer (used by the event callback).
   static FlutterAria2Plugin* instance_;
